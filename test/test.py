@@ -1,40 +1,83 @@
-# SPDX-FileCopyrightText: © 2024 Tiny Tapeout
+
 # SPDX-License-Identifier: Apache-2.0
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles
+from cocotb.triggers import FallingEdge, RisingEdge, Timer
+
+
+def read_accumulator(dut):
+    low = int(dut.uo_out.value)
+    high = int(dut.uio_out.value)
+    return (high << 8) | low
+
+
+def encode_operands(a, b):
+    return ((b & 0xF) << 4) | (a & 0xF)
 
 
 @cocotb.test()
-async def test_project(dut):
-    dut._log.info("Start")
+async def test_mini_mac(dut):
 
-    # Set the clock period to 10 us (100 KHz)
-    clock = Clock(dut.clk, 10, unit="us")
-    cocotb.start_soon(clock.start())
-
-    # Reset
-    dut._log.info("Reset")
     dut.ena.value = 1
     dut.ui_in.value = 0
     dut.uio_in.value = 0
     dut.rst_n.value = 0
-    await ClockCycles(dut.clk, 10)
+
+    clock = Clock(dut.clk, 20, unit="ns")
+    cocotb.start_soon(clock.start())
+
+    # Test reset
+    await RisingEdge(dut.clk)
+    await Timer(1, unit="ns")
+
+    assert read_accumulator(dut) == 0
+    assert int(dut.uio_oe.value) == 0xFF
+
+    await FallingEdge(dut.clk)
     dut.rst_n.value = 1
 
-    dut._log.info("Test project behavior")
+    expected = 0
 
-    # Set the input values you want to test
-    dut.ui_in.value = 20
-    dut.uio_in.value = 30
+    # Test positive and negative operands
+    operations = [
+        (3, 4),
+        (3, 4),
+        (-2, 3),
+        (7, -8),
+        (-8, -8),
+    ]
 
-    # Wait for one clock cycle to see the output values
-    await ClockCycles(dut.clk, 1)
+    for a, b in operations:
+        await FallingEdge(dut.clk)
+        dut.ui_in.value = encode_operands(a, b)
 
-    # The following assersion is just an example of how to check the output values.
-    # Change it to match the actual expected output of your module:
-    assert dut.uo_out.value == 50
+        await RisingEdge(dut.clk)
+        await Timer(1, unit="ns")
 
-    # Keep testing the module by changing the input values, waiting for
-    # one or more clock cycles, and asserting the expected output values.
+        expected = (expected + a * b) & 0xFFFF
+        result = read_accumulator(dut)
+
+        assert result == expected, (
+            f"MAC failed: A={a}, B={b}, "
+            f"expected={expected}, got={result}"
+        )
+
+    # Test enable hold
+    await FallingEdge(dut.clk)
+    dut.ena.value = 0
+    dut.ui_in.value = encode_operands(7, 7)
+
+    await RisingEdge(dut.clk)
+    await Timer(1, unit="ns")
+
+    assert read_accumulator(dut) == expected
+
+    # Test asynchronous reset
+    await FallingEdge(dut.clk)
+    dut.rst_n.value = 0
+    await Timer(1, unit="ns")
+
+    assert read_accumulator(dut) == 0
+
+    dut._log.info("All Mini MAC tests passed!")
